@@ -7,7 +7,8 @@ __pycache__/
 # Secrets
 .env
 
-# Local data cache (raw snapshots can be large / not redistributable)
+# Local data cache & snapshots (raw news/quotes stay local; do not redistribute)
 data/raw/
 data/cache/
+data/snapshots/
 runs/
