@@ -11,4 +11,5 @@ __pycache__/
 data/raw/
 data/cache/
 data/snapshots/
+data/pit/
 runs/
