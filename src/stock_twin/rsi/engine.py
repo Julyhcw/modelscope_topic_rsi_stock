@@ -111,10 +111,11 @@ def evaluate_window(
 def accepts_candidate(
     base: dict[str, Any],
     cand: dict[str, Any],
-    max_token_overhead: float = 1.4,
-    min_valid_ratio: float = 0.8,
+    max_token_overhead: float = 1.35,
+    min_valid_ratio: float = 0.85,
+    max_rank_ic_drop: float = 0.05,
 ) -> tuple[bool, str]:
-    """Deterministic validation gate for accepting or rolling back an RSI patch."""
+    """Joint deterministic validation gate: accuracy + RankIC + coverage + token budget."""
     if cand["valid"] == 0 or cand["total"] == 0:
         return False, "candidate produced 0 valid predictions"
     if (cand["valid"] / cand["total"]) < min_valid_ratio:
@@ -123,10 +124,21 @@ def accepts_candidate(
         return False, f"leakage detected (zero_leak_rate={cand['zero_leak_rate']})"
     if base["avg_tokens"] > 0 and cand["avg_tokens"] > base["avg_tokens"] * max_token_overhead:
         return False, f"token budget exceeded ({cand['avg_tokens']} > {base['avg_tokens'] * max_token_overhead:.1f})"
-    if cand["excess_acc"] > base["excess_acc"] + 1e-6:
-        return True, f"excess_acc improved {base['excess_acc']:.1%} -> {cand['excess_acc']:.1%}"
-    if abs(cand["excess_acc"] - base["excess_acc"]) <= 1e-6 and cand["rank_ic"] > base["rank_ic"] + 0.02:
+
+    acc_gain = cand["excess_acc"] - base["excess_acc"]
+    ic_gain = cand["rank_ic"] - base["rank_ic"]
+
+    if acc_gain > 1e-6:
+        if ic_gain < -max_rank_ic_drop:
+            return False, (
+                f"acc improved ({base['excess_acc']:.1%} -> {cand['excess_acc']:.1%}) "
+                f"but rank_ic degraded ({base['rank_ic']:+.3f} -> {cand['rank_ic']:+.3f})"
+            )
+        return True, f"excess_acc improved {base['excess_acc']:.1%} -> {cand['excess_acc']:.1%} (rank_ic {base['rank_ic']:+.3f} -> {cand['rank_ic']:+.3f})"
+
+    if abs(acc_gain) <= 1e-6 and ic_gain > 0.05:
         return True, f"excess_acc tied ({cand['excess_acc']:.1%}) and rank_ic improved {base['rank_ic']:+.3f} -> {cand['rank_ic']:+.3f}"
+
     return False, (
         f"no sufficient gain (acc {base['excess_acc']:.1%} -> {cand['excess_acc']:.1%}, "
         f"rank_ic {base['rank_ic']:+.3f} -> {cand['rank_ic']:+.3f})"

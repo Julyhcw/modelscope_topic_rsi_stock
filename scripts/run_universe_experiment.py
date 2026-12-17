@@ -10,6 +10,7 @@ Includes:
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -20,19 +21,17 @@ from stock_twin.rsi.engine import accepts_candidate, evaluate_window
 from stock_twin.rsi.store import RSIStore
 from stock_twin.universe import DEFAULT_UNIVERSE
 
-RUN_DIR = Path("runs/rsi_universe")
-CACHE_DIR = RUN_DIR / "cache"
-
 
 def _load_or_eval(
+    cache_dir: Path,
     cache_name: str,
     samples: list[dict],
     snapshot,
     mode: str,
     max_workers: int = 2,
 ) -> tuple[list[dict], dict]:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    path = CACHE_DIR / f"{cache_name}.json"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / f"{cache_name}.json"
     if path.exists():
         recs = json.loads(path.read_text(encoding="utf-8"))
         m = compute_portfolio_metrics(recs, top_k=3)
@@ -61,27 +60,39 @@ def _build_universe_samples(start_date: str = "2026-04-01", horizon: int = 20, s
 
 
 def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--run-dir", default="runs/rsi_universe", help="Output directory")
+    p.add_argument("--workers", type=int, default=2, help="Concurrent LLM workers")
+    p.add_argument("--rounds", type=int, default=2, help="Number of RSI rounds")
+    args = p.parse_args()
+
+    run_dir = Path(args.run_dir)
+    cache_dir = run_dir / "cache"
+    workers = args.workers
+
     all_samples = _build_universe_samples(start_date="2026-04-01", horizon=20, step=12)
     train_samples = [s for s in all_samples if s["as_of_date"] < "2026-08-01"]
     val_samples = [s for s in all_samples if "2026-08-01" <= s["as_of_date"] < "2026-09-21"]
     held_out = [s for s in all_samples if s["as_of_date"] >= "2026-09-21"]
 
     print(
-        f"Universe split (9 stocks): "
+        f"Universe split (9 stocks, run_dir={run_dir}, workers={workers}): "
         f"W(train)={len(train_samples)} ({len({s['as_of_date'] for s in train_samples})} dates), "
         f"V(val)={len(val_samples)} ({len({s['as_of_date'] for s in val_samples})} dates), "
         f"Held-out={len(held_out)} ({len({s['as_of_date'] for s in held_out})} dates)"
     )
 
-    store = RSIStore(RUN_DIR / "store")
+    store = RSIStore(run_dir / "store")
     active = store.init_base()
-    _, best_val = _load_or_eval("val_v0", val_samples, active, "full_rsi")
+    _, best_val = _load_or_eval(cache_dir, "val_v0", val_samples, active, "full_rsi", max_workers=workers)
     print(f"[Base v0] Val: {best_val}", flush=True)
 
     evo_history: list[dict] = []
-    for r in range(1, 3):
-        print(f"\n=== Universe RSI Round {r}/2 (parent={active.version}) ===", flush=True)
-        train_recs, train_m = _load_or_eval(f"train_r{r}_{active.version}", train_samples, active, "full_rsi")
+    for r in range(1, args.rounds + 1):
+        print(f"\n=== Universe RSI Round {r}/{args.rounds} (parent={active.version}) ===", flush=True)
+        train_recs, train_m = _load_or_eval(
+            cache_dir, f"train_r{r}_{active.version}", train_samples, active, "full_rsi", max_workers=workers
+        )
         print(f"  Train: {train_m}", flush=True)
 
         bundle = propose_rsi_update(round_id=r, parent=active, train_records=train_recs)
@@ -105,8 +116,7 @@ def main() -> None:
             retire_rule_ids=bundle.retire_rule_ids,
             diff_summary=bundle.summary,
         )
-        _, cand_val = _load_or_eval(f"val_r{r}_cand", val_samples, cand, "full_rsi")
-        # Gate checks accuracy / cross-sectional RankIC improvement
+        _, cand_val = _load_or_eval(cache_dir, f"val_r{r}_cand", val_samples, cand, "full_rsi", max_workers=workers)
         gate_base = {**best_val, "rank_ic": best_val["mean_cs_rank_ic"]}
         gate_cand = {**cand_val, "rank_ic": cand_val["mean_cs_rank_ic"]}
         ok, reason = accepts_candidate(gate_base, gate_cand)
@@ -136,12 +146,12 @@ def main() -> None:
         print(f"  [quant_{qkind:<9}] {q_m}", flush=True)
 
     for mode in ("baseline", "single_reflect", "memory_only", "full_rsi"):
-        _, m = _load_or_eval(f"heldout_{mode}_{active.version}", held_out, active, mode)
+        _, m = _load_or_eval(cache_dir, f"heldout_{mode}_{active.version}", held_out, active, mode, max_workers=workers)
         held_out_summary[mode] = m
         print(f"  [{mode:<15}] {m}", flush=True)
 
-    RUN_DIR.mkdir(parents=True, exist_ok=True)
-    (RUN_DIR / "report.json").write_text(
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "report.json").write_text(
         json.dumps(
             {
                 "universe_size": len(DEFAULT_UNIVERSE),
@@ -156,7 +166,7 @@ def main() -> None:
         ),
         encoding="utf-8",
     )
-    print(f"\nSaved universe report -> {RUN_DIR / 'report.json'}")
+    print(f"\nSaved universe report -> {run_dir / 'report.json'}")
 
 
 if __name__ == "__main__":

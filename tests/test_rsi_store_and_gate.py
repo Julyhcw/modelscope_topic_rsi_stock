@@ -6,8 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from stock_twin.agent.baseline_agent import _build_addon_prompt
 from stock_twin.rsi.engine import accepts_candidate
-from stock_twin.rsi.store import MemoryRule, RSIStore, SkillItem
+from stock_twin.rsi.store import MemoryRule, RSISnapshot, RSIStore, SkillItem
 
 
 class TestRSIStoreAndGate(unittest.TestCase):
@@ -60,6 +61,38 @@ class TestRSIStoreAndGate(unittest.TestCase):
 
         no_gain, _ = accepts_candidate(base, {**base, "excess_acc": 0.5, "rank_ic": 0.01})
         self.assertFalse(no_gain)
+
+        ic_drop, _ = accepts_candidate(base, {**base, "excess_acc": 0.6, "rank_ic": -0.2})
+        self.assertFalse(ic_drop)
+
+    def test_capacity_cap_and_regime_filtering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RSIStore(Path(tmp))
+            v0 = store.init_base()
+            mems = [
+                MemoryRule(rule_id=f"m{i}", condition=f"c{i}", guidance=f"g{i}", regime_tag="TREND_UP" if i % 2 else "MEAN_REVERT_OR_CHOP")
+                for i in range(6)
+            ]
+            skills = [SkillItem(skill_id=f"s{i}", title=f"t{i}", checklist=["k"]) for i in range(2)]
+            cand = store.save_candidate(v0, 1, mems, skills, max_active_memories=4, max_active_skills=1)
+            active_mems = [m.rule_id for m in cand.memories if m.active]
+            active_skills = [s.skill_id for s in cand.skills if s.active]
+            self.assertEqual(active_mems, ["m2", "m3", "m4", "m5"])
+            self.assertEqual(active_skills, ["s1"])
+
+            # Regime prompt filtering: only matching regime or ALL is injected
+            snap = RSISnapshot(
+                version="v1",
+                memories=[
+                    MemoryRule(rule_id="m_chop", condition="c1", guidance="g1", regime_tag="MEAN_REVERT_OR_CHOP"),
+                    MemoryRule(rule_id="m_trend", condition="c2", guidance="g2", regime_tag="TREND_UP"),
+                    MemoryRule(rule_id="m_all", condition="c3", guidance="g3", regime_tag="ALL"),
+                ],
+            )
+            prompt_trend = _build_addon_prompt(snap, "memory_only", current_regime="TREND_UP")
+            self.assertIn("m_trend", prompt_trend)
+            self.assertIn("m_all", prompt_trend)
+            self.assertNotIn("m_chop", prompt_trend)
 
 
 if __name__ == "__main__":

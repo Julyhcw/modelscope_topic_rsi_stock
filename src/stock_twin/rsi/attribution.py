@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from stock_twin.llm import chat
 from stock_twin.rsi.store import MemoryRule, RSISnapshot, SkillItem
 
-MAX_NEW_MEMORIES_PER_ROUND = 3
+MAX_NEW_MEMORIES_PER_ROUND = 2
 MAX_NEW_SKILLS_PER_ROUND = 1
 
 
@@ -39,10 +39,14 @@ ATTRIBUTION_PROMPT = """你是一名严谨的金融量化研究总监，负责�
    - `REGIME_SHIFT`: 市场风格/周期切换未识别（例如行业整体跑输或高切低阶段未调整判断）
    - `MARKET_NOISE`: 市场随机波动或幅度极小（如超额幅度 < 2% 且无明显结构性失误）
 2. **硬性规则：凡是归类为 `MARKET_NOISE` 的样本，`learnable` 必须为 `false`，且严禁为其生成任何经验记忆或技能！**
-3. 仅针对可学习的错误（`learnable: true`），提出**通用、可跨周期复用**的改进补丁（绝不能记忆具体未来日期或特定样本答案）：
-   - 最多新增 {max_mem} 条 `MemoryRule`（带适用条件 `condition`、操作指引 `guidance`、市场状态标签 `regime_tag`）
-   - 最多新增 {max_skill} 条 `SkillItem`（结构化分析检查清单 `checklist`）
-   - 如果现有规则在验证中明显误导，可在 `retire_rule_ids` 中建议退役。
+3. 仅针对可学习的错误（`learnable: true`），提出**通用、可跨周期复用且绑定适用市场风格**的改进补丁（绝不能记忆具体未来日期或特定样本答案）：
+   - 最多新增 {max_mem} 条 `MemoryRule`，其中 `regime_tag` **必须**从以下四个标准标签中严格任选其一：
+     - `"TREND_UP"`（板块处于强趋势上行期，切勿把震荡期防追涨规则套用到此阶段）
+     - `"TREND_DOWN"`（板块处于趋势下行期）
+     - `"MEAN_REVERT_OR_CHOP"`（板块处于震荡、高切低或风格轮动期）
+     - `"ALL"`（仅限真正跨风格通用的基本面/证据核查规则）
+   - 最多新增 {max_skill} 条 `SkillItem`（精炼的检查清单 `checklist`，不超过 4 步，避免冗长推理）。
+   - 系统活跃记忆上限为 4 条；如已有过多旧规则，请在 `retire_rule_ids` 中主动退役低效或冲突的旧规则。
 
 严格只输出一个合法 JSON 对象（不要 markdown 代码块）：
 {{

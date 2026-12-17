@@ -105,6 +105,10 @@ class TestPITGatewayAndVerifier(unittest.TestCase):
             self.assertEqual(px["last_trade_date"], "2026-06-02")
             self.assertEqual(px["close"], 105.0)  # must NOT see 2026-06-03's 120.0
 
+            reg = gw.get_market_regime("300750")
+            self.assertEqual(reg["regime"], "MEAN_REVERT_OR_CHOP")
+            self.assertLessEqual(reg["available_at"], gw.cutoff_ts)
+
             fins = gw.get_latest_financials("300750")
             self.assertEqual([f["doc_id"] for f in fins], ["fin_old"])
 

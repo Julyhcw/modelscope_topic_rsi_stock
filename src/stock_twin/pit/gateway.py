@@ -158,6 +158,39 @@ class PointInTimeGateway:
         self._record("get_sector_benchmark", {"symbol": symbol, "sw_index": meta.sw_index}, [doc])
         return doc
 
+    def get_market_regime(self, symbol: str) -> dict[str, Any]:
+        """Deterministically classify current PIT market regime using only data <= as_of_date.
+
+        Regime tags:
+          - TREND_UP: sector 20d return > +3% or (sector > 0% and 5d > 0% and 60d > 5%)
+          - TREND_DOWN: sector 20d return < -3% or (sector < 0% and 5d < 0% and 60d < -5%)
+          - MEAN_REVERT_OR_CHOP: otherwise (sideways / style rotation / high-low switching)
+        """
+        idx = self.get_sector_benchmark(symbol)
+        r5 = idx.get("ret_5d_pct") or 0.0
+        r20 = idx.get("ret_20d_pct") or 0.0
+        r60 = idx.get("ret_60d_pct") or 0.0
+        if r20 > 3.0 or (r20 > 0.0 and r5 > 0.0 and r60 > 5.0):
+            regime = "TREND_UP"
+        elif r20 < -3.0 or (r20 < 0.0 and r5 < 0.0 and r60 < -5.0):
+            regime = "TREND_DOWN"
+        else:
+            regime = "MEAN_REVERT_OR_CHOP"
+
+        doc = {
+            "doc_id": f"reg_{idx['symbol']}_{idx['last_trade_date']}",
+            "doc_type": "market_regime",
+            "symbol": symbol,
+            "sector_index": idx["symbol"],
+            "available_at": idx["available_at"],
+            "regime": regime,
+            "sector_ret_5d_pct": r5,
+            "sector_ret_20d_pct": r20,
+            "sector_ret_60d_pct": r60,
+        }
+        self._record("get_market_regime", {"symbol": symbol}, [doc])
+        return doc
+
     def get_latest_financials(self, symbol: str, limit: int = 4) -> list[dict[str, Any]]:
         df = pd.read_parquet(self.root / "financials" / f"{symbol}.parquet")
         sub = df[df["available_at"] <= self.cutoff_ts].sort_values("available_at", ascending=False).head(limit)

@@ -105,6 +105,8 @@ class RSIStore:
         new_skills: list[SkillItem],
         retire_rule_ids: list[str] | None = None,
         diff_summary: str = "",
+        max_active_memories: int = 4,
+        max_active_skills: int = 1,
     ) -> RSISnapshot:
         retire_set = set(retire_rule_ids or [])
         merged_mem = [
@@ -116,11 +118,25 @@ class RSIStore:
             if nm.rule_id not in existing_mem_ids:
                 merged_mem.append(nm)
 
+        # Enforce capacity cap on active memories (retire oldest active ones first)
+        active_mem_indices = [i for i, m in enumerate(merged_mem) if m.active]
+        if len(active_mem_indices) > max_active_memories:
+            to_retire = active_mem_indices[: len(active_mem_indices) - max_active_memories]
+            for idx in to_retire:
+                merged_mem[idx] = merged_mem[idx].model_copy(update={"active": False})
+
         merged_skills = list(parent.skills)
         existing_skill_ids = {s.skill_id for s in merged_skills}
         for ns in new_skills:
             if ns.skill_id not in existing_skill_ids:
                 merged_skills.append(ns)
+
+        # Enforce capacity cap on active skills (keep most recent)
+        active_skill_indices = [i for i, s in enumerate(merged_skills) if s.active]
+        if len(active_skill_indices) > max_active_skills:
+            to_retire = active_skill_indices[: len(active_skill_indices) - max_active_skills]
+            for idx in to_retire:
+                merged_skills[idx] = merged_skills[idx].model_copy(update={"active": False})
 
         cand = RSISnapshot(
             version=f"v{round_id}",

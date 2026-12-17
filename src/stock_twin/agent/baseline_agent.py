@@ -62,7 +62,11 @@ def _extract_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
-def _build_addon_prompt(snapshot: RSISnapshot | None, mode: AgentMode) -> str:
+def _build_addon_prompt(
+    snapshot: RSISnapshot | None,
+    mode: AgentMode,
+    current_regime: str = "ALL",
+) -> str:
     if mode == "baseline":
         return ""
     if mode == "single_reflect":
@@ -74,10 +78,14 @@ def _build_addon_prompt(snapshot: RSISnapshot | None, mode: AgentMode) -> str:
         return ""
     parts: list[str] = []
     if mode in ("memory_only", "full_rsi"):
-        active_mem = [m for m in snapshot.memories if m.active]
+        active_mem = [
+            m
+            for m in snapshot.memories
+            if m.active and m.regime_tag in ("ALL", current_regime)
+        ]
         if active_mem:
             lines = [f"- [{m.rule_id} | {m.regime_tag}] 当 {m.condition} -> {m.guidance}" for m in active_mem]
-            parts.append("【跨周期经验记忆（已通过历史验证）】\n" + "\n".join(lines))
+            parts.append(f"【跨周期经验记忆（当前市场风格 {current_regime} 下适用）】\n" + "\n".join(lines))
     if mode == "full_rsi":
         active_skills = [s for s in snapshot.skills if s.active]
         if active_skills:
@@ -94,6 +102,7 @@ def run_expert_agent(
 ) -> dict:
     px = gw.get_price_summary(symbol)
     idx = gw.get_sector_benchmark(symbol)
+    regime = gw.get_market_regime(symbol)
     fins = gw.get_latest_financials(symbol, limit=3)
     notices = gw.query_documents(symbol, doc_types=["notice"], lookback_days=45, limit=8)
     news = gw.query_documents(symbol, doc_types=["news"], lookback_days=21, limit=12)
@@ -104,6 +113,7 @@ def run_expert_agent(
         "symbol": symbol,
         "name": _stock_name(symbol),
         "horizon_trading_days": 20,
+        "market_regime": regime,
         "price_summary": px,
         "sector_benchmark": idx,
         "latest_financials": fins,
@@ -114,7 +124,7 @@ def run_expert_agent(
         ],
     }
 
-    sys_prompt = SYSTEM_PROMPT + _build_addon_prompt(snapshot, mode)
+    sys_prompt = SYSTEM_PROMPT + _build_addon_prompt(snapshot, mode, current_regime=regime["regime"])
     user_msg = (
         "请基于以下严格时点快照数据，预测未来 20 个交易日该股相对申万行业指数的超额收益方向：\n"
         + json.dumps(context, ensure_ascii=False, indent=2)
