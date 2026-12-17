@@ -71,14 +71,24 @@ def propose_rsi_update(
     round_id: int,
     parent: RSISnapshot,
     train_records: list[dict[str, Any]],
+    max_cases: int = 24,
 ) -> ProposalBundle:
-    """Analyze errors on historical window W and propose bounded Memory/Skill patches."""
+    """Analyze representative errors on historical window W and propose bounded patches."""
+    errors = [r for r in train_records if "prediction" in r and not r["correct"]]
+    # Keep largest directional errors + a few small-magnitude errors (to test noise filtering)
+    errors_sorted = sorted(errors, key=lambda r: abs(r["excess_ret"]), reverse=True)
+    if len(errors_sorted) > max_cases:
+        head_n = max_cases - 6
+        selected = errors_sorted[:head_n] + errors_sorted[-6:]
+    else:
+        selected = errors_sorted
+
     compact_cases = []
-    for r in train_records:
-        if "prediction" not in r:
-            continue
+    for r in selected:
         p = r["prediction"]
         compact_cases.append({
+            "symbol": r.get("symbol", ""),
+            "name": r.get("name", ""),
             "as_of_date": r["as_of_date"],
             "pred": p["direction"],
             "conf": p["confidence"],
@@ -107,7 +117,7 @@ def propose_rsi_update(
     for attempt in range(2):
         res = chat(
             [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
-            max_tokens=8192,
+            max_tokens=16384,
             temperature=0.0 if attempt == 0 else 0.2,
         )
         try:

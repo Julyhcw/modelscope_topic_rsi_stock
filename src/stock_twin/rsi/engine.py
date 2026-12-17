@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import pandas as pd
 
 from stock_twin.agent.baseline_agent import AgentMode, run_expert_agent
+from stock_twin.eval.portfolio import compute_portfolio_metrics
 from stock_twin.eval.verifier import verify_prediction
 from stock_twin.pit.gateway import PointInTimeGateway
 from stock_twin.rsi.attribution import propose_rsi_update
@@ -55,33 +57,55 @@ def summarize_records(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _eval_one(
+    default_symbol: str,
+    sample: dict[str, Any],
+    snapshot: RSISnapshot | None,
+    mode: AgentMode,
+) -> dict[str, Any]:
+    sym = sample.get("symbol", default_symbol)
+    gw = PointInTimeGateway(as_of_date=sample["as_of_date"])
+    try:
+        out = run_expert_agent(sym, gw, snapshot=snapshot, mode=mode)
+        pred = out["prediction"]
+        ver = verify_prediction(pred, gw).to_dict()
+        signed = pred["confidence"] if pred["direction"] == "UP" else -pred["confidence"]
+        return {
+            **sample,
+            "symbol": sym,
+            "prediction": pred,
+            "signed_score": signed,
+            "correct": pred["direction"] == sample["excess_label"],
+            "verification": ver,
+            "prompt_tokens": out["prompt_tokens"],
+            "completion_tokens": out["completion_tokens"],
+            "latency_s": out["latency_s"],
+        }
+    except Exception as e:
+        return {**sample, "symbol": sym, "error": f"{type(e).__name__}: {e}"[:200]}
+
+
 def evaluate_window(
     symbol: str,
     samples: list[dict[str, Any]],
     snapshot: RSISnapshot | None = None,
     mode: AgentMode = "full_rsi",
+    max_workers: int = 2,
+    use_portfolio_metrics: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    for s in samples:
-        gw = PointInTimeGateway(as_of_date=s["as_of_date"])
-        try:
-            out = run_expert_agent(symbol, gw, snapshot=snapshot, mode=mode)
-            pred = out["prediction"]
-            ver = verify_prediction(pred, gw).to_dict()
-            signed = pred["confidence"] if pred["direction"] == "UP" else -pred["confidence"]
-            records.append({
-                **s,
-                "prediction": pred,
-                "signed_score": signed,
-                "correct": pred["direction"] == s["excess_label"],
-                "verification": ver,
-                "prompt_tokens": out["prompt_tokens"],
-                "completion_tokens": out["completion_tokens"],
-                "latency_s": out["latency_s"],
-            })
-        except Exception as e:
-            records.append({**s, "error": f"{type(e).__name__}: {e}"[:200]})
-    return records, summarize_records(records)
+    if max_workers <= 1 or len(samples) <= 1:
+        for s in samples:
+            records.append(_eval_one(symbol, s, snapshot, mode))
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = [pool.submit(_eval_one, symbol, s, snapshot, mode) for s in samples]
+            for fut in as_completed(futs):
+                records.append(fut.result())
+        records.sort(key=lambda r: (r["as_of_date"], r.get("symbol", "")))
+
+    metrics = compute_portfolio_metrics(records) if use_portfolio_metrics else summarize_records(records)
+    return records, metrics
 
 
 def accepts_candidate(
