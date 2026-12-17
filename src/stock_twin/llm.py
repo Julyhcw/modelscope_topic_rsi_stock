@@ -25,11 +25,18 @@ class LLMResult:
 
 
 def get_client() -> OpenAI:
-    api_key = os.environ.get("MODELSCOPE_API_KEY")
+    api_key = os.environ.get("LLM_API_KEY") or os.environ.get("MODELSCOPE_API_KEY")
     if not api_key:
-        raise RuntimeError("MODELSCOPE_API_KEY is not set (put it in .env)")
-    base_url = os.environ.get("MODELSCOPE_BASE_URL", "https://api-inference.modelscope.cn/v1")
-    return OpenAI(base_url=base_url, api_key=api_key)
+        raise RuntimeError("LLM_API_KEY (or MODELSCOPE_API_KEY) is not set (put it in .env)")
+    base_url = (
+        os.environ.get("LLM_BASE_URL")
+        or os.environ.get("MODELSCOPE_BASE_URL")
+        or "https://api-inference.modelscope.cn/v1"
+    )
+    if os.environ.get("LLM_BYPASS_PROXY", "0") == "1":
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+            os.environ.pop(k, None)
+    return OpenAI(base_url=base_url, api_key=api_key, timeout=120.0)
 
 
 def chat(
