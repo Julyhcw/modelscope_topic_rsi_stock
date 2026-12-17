@@ -42,3 +42,20 @@
 - [ ] 新闻快照采集器（每日定时运行）
 - [ ] 时点数据层 + 信息边界网关（`available_at ≤ t`）
 - [ ] 单只股票端到端闭环
+
+---
+
+## 补充实测：同花顺 Financial-API（Fuyao）
+
+已通过 `scripts/probe_fuyao.py` 实测（直连 `https://fuyao.aicubes.cn`，需配置 `HITHINK_FINANCE_API_KEY`，不走系统代理）：
+
+| 接口 | 实测结果（300750.SZ） | 时点防泄露关键发现 |
+|---|---|---|
+| `GET /api/news/stock/timeline-list` | 10 页即拿 **1000 条**个股新闻（`2026-10-23` 至 `2026-12-17`），且 `has_more=true` 可继续向更早翻页 | 自带精确到毫秒的 `publish_time_ms`，**直接补齐了 AkShare 缺失历史个股新闻的短板** |
+| `GET /api/news/notice/list` | 总计 **1934 条**全历史公告，支持游标分页 | 带 Unix 秒级时间戳与日期 |
+| `GET /api/a-share/financials/income-statements` | 返回季度/年度利润表 | **严格区分** `period_end_ms`（报告期 `2026-09-30`）与 `report_date_ms`（真实披露日 `2026-10-21`，与东财 `NOTICE_DATE` 一致） |
+| `GET /api/dump/market-dumps/daily-k-10d/download-url` | 成功签出 Parquet 预签名下载链接 | 全市场 10 年未复权日 K + 复权事件 Parquet 可直接接入本地 DuckDB |
+
+**数据架构定案（双源互补）**：
+- **默认免费源（AkShare + 腾讯 + 巨潮）**：零 Key 门槛，保证任何复现者都能运行基准；
+- **增强源（同花顺 Fuyao）**：提供历史个股新闻游标翻页 + 全市场日 K/复权 Parquet；原始快照仅留本地，不上传仓库。
