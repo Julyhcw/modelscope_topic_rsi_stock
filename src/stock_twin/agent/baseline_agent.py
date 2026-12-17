@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
 from stock_twin.llm import chat
 from stock_twin.pit.gateway import PointInTimeGateway
 from stock_twin.universe import DEFAULT_UNIVERSE
+
+if TYPE_CHECKING:
+    from stock_twin.rsi.store import RSISnapshot
+
+AgentMode = Literal["baseline", "single_reflect", "memory_only", "full_rsi"]
 
 
 class EvidenceItem(BaseModel):
@@ -57,7 +62,36 @@ def _extract_json(text: str) -> dict:
     return json.loads(m.group(0))
 
 
-def run_baseline_agent(symbol: str, gw: PointInTimeGateway) -> dict:
+def _build_addon_prompt(snapshot: RSISnapshot | None, mode: AgentMode) -> str:
+    if mode == "baseline":
+        return ""
+    if mode == "single_reflect":
+        return (
+            "\n\n【单轮自我反思指令】在给出最终结论前，请先在内心提出一条最强有力的反方质疑"
+            "（例如：是否已充分计价、是否存在估值消化或板块轮动风险），再决定最终方向与置信度。"
+        )
+    if snapshot is None:
+        return ""
+    parts: list[str] = []
+    if mode in ("memory_only", "full_rsi"):
+        active_mem = [m for m in snapshot.memories if m.active]
+        if active_mem:
+            lines = [f"- [{m.rule_id} | {m.regime_tag}] 当 {m.condition} -> {m.guidance}" for m in active_mem]
+            parts.append("【跨周期经验记忆（已通过历史验证）】\n" + "\n".join(lines))
+    if mode == "full_rsi":
+        active_skills = [s for s in snapshot.skills if s.active]
+        if active_skills:
+            lines = [f"- [{s.skill_id}] {s.title}: " + "；".join(s.checklist) for s in active_skills]
+            parts.append("【专家分析技能清单】\n" + "\n".join(lines))
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+
+
+def run_expert_agent(
+    symbol: str,
+    gw: PointInTimeGateway,
+    snapshot: RSISnapshot | None = None,
+    mode: AgentMode = "baseline",
+) -> dict:
     px = gw.get_price_summary(symbol)
     idx = gw.get_sector_benchmark(symbol)
     fins = gw.get_latest_financials(symbol, limit=3)
@@ -80,6 +114,7 @@ def run_baseline_agent(symbol: str, gw: PointInTimeGateway) -> dict:
         ],
     }
 
+    sys_prompt = SYSTEM_PROMPT + _build_addon_prompt(snapshot, mode)
     user_msg = (
         "请基于以下严格时点快照数据，预测未来 20 个交易日该股相对申万行业指数的超额收益方向：\n"
         + json.dumps(context, ensure_ascii=False, indent=2)
@@ -88,8 +123,8 @@ def run_baseline_agent(symbol: str, gw: PointInTimeGateway) -> dict:
     last_err: Exception | None = None
     for attempt in range(2):
         res = chat(
-            [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
-            max_tokens=3072,
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
+            max_tokens=6144,
             temperature=0.0 if attempt == 0 else 0.2,
         )
         try:
@@ -104,3 +139,7 @@ def run_baseline_agent(symbol: str, gw: PointInTimeGateway) -> dict:
             last_err = e
     assert last_err is not None
     raise last_err
+
+
+def run_baseline_agent(symbol: str, gw: PointInTimeGateway) -> dict:
+    return run_expert_agent(symbol, gw, snapshot=None, mode="baseline")
