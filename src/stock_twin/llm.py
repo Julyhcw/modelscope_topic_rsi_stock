@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 
 from dotenv import load_dotenv
-from openai import APIStatusError, OpenAI, RateLimitError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, RateLimitError
 
 load_dotenv()
 
@@ -36,7 +36,7 @@ def get_client() -> OpenAI:
     if os.environ.get("LLM_BYPASS_PROXY", "0") == "1":
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
             os.environ.pop(k, None)
-    return OpenAI(base_url=base_url, api_key=api_key, timeout=120.0)
+    return OpenAI(base_url=base_url, api_key=api_key, timeout=300.0)
 
 
 def chat(
@@ -91,7 +91,7 @@ def chat(
                 completion_tokens=getattr(usage, "completion_tokens", None) if usage else None,
                 latency_s=time.perf_counter() - t0,
             )
-        except RateLimitError as e:
+        except (RateLimitError, APITimeoutError, APIConnectionError) as e:
             last_err = e
         except APIStatusError as e:
             if e.status_code < 500:

@@ -75,15 +75,15 @@ def propose_rsi_update(
     round_id: int,
     parent: RSISnapshot,
     train_records: list[dict[str, Any]],
-    max_cases: int = 24,
+    max_cases: int = 16,
 ) -> ProposalBundle:
     """Analyze representative errors on historical window W and propose bounded patches."""
     errors = [r for r in train_records if "prediction" in r and not r["correct"]]
     # Keep largest directional errors + a few small-magnitude errors (to test noise filtering)
     errors_sorted = sorted(errors, key=lambda r: abs(r["excess_ret"]), reverse=True)
     if len(errors_sorted) > max_cases:
-        head_n = max_cases - 6
-        selected = errors_sorted[:head_n] + errors_sorted[-6:]
+        head_n = max_cases - 4
+        selected = errors_sorted[:head_n] + errors_sorted[-4:]
     else:
         selected = errors_sorted
 
